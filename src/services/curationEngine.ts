@@ -739,8 +739,12 @@ export async function evaluateMovie(
   // Avaliação Jev em lotes
   const results: JofEvaluationResult[] = [];
   const BATCH_SIZE = 10;
+  let lastJevError: string | undefined;
+  let fatalApiError: string | undefined;
 
   for (let i = 0; i < evaluationCandidates.length; i += BATCH_SIZE) {
+    if (fatalApiError) break;
+
     const chunk = evaluationCandidates.slice(i, i + BATCH_SIZE);
     if (verbose) {
       process.stdout.write(`   ⏳ Processando ${i + 1} a ${Math.min(i + BATCH_SIZE, evaluationCandidates.length)} de ${evaluationCandidates.length}...\r`);
@@ -764,7 +768,15 @@ export async function evaluateMovie(
           { threshold }
         );
 
-        if (!jevRes.success || !jevRes.alignments) return null;
+        if (!jevRes.success || !jevRes.alignments) {
+          if (jevRes.error) {
+            lastJevError = jevRes.error;
+            if (/\b(401|402|403)\b|Insufficient credits|OPENROUTER_API_KEY/i.test(jevRes.error)) {
+              fatalApiError = jevRes.error;
+            }
+          }
+          return null;
+        }
 
         const active = jevRes.alignments.filter(a => a.isActivated);
         const currentCount = jofMovieCountsMap.get(item.jofId) || 0;
@@ -791,7 +803,8 @@ export async function evaluateMovie(
           jofAffinity: jevRes.jofAffinity,
           activeAlignments: active.map(a => ({ id: a.subSentimentId, name: a.name, relevance: a.relevance }))
         } as JofEvaluationResult;
-      } catch {
+      } catch (err: any) {
+        lastJevError = err?.message || String(err);
         return null;
       }
     });
@@ -802,9 +815,16 @@ export async function evaluateMovie(
     }
   }
 
+  if (fatalApiError) {
+    throw new Error(fatalApiError);
+  }
+
   results.sort((a, b) => b.score - a.score);
 
   if (results.length === 0) {
+    if (lastJevError) {
+      throw new Error(`Todas as avaliações da Jev Engine falharam. Último erro: ${lastJevError}`);
+    }
     throw new Error('Nenhuma jornada atingiu pontuação mínima de ativação.');
   }
 

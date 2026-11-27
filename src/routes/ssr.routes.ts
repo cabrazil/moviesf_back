@@ -304,6 +304,9 @@ router.get('/categorias', async (req: Request, res: Response) => {
 router.get('/categoria/:categorySlug', async (req: Request, res: Response) => {
   try {
     const { categorySlug } = req.params;
+    if (categorySlug === 'jornadas-emocionais') {
+      return res.redirect(301, 'https://vibesfilm.com/categoria/listas-jornadas');
+    }
     const postsResult = await blogService.getPostsByCategory(categorySlug, 1, 30);
 
     if (!postsResult.success || !postsResult.data) {
@@ -311,8 +314,12 @@ router.get('/categoria/:categorySlug', async (req: Request, res: Response) => {
     }
 
     const posts = (postsResult.data as any).articles || [];
-    const categoryTitle = posts.length > 0 ? posts[0].category_title : categorySlug;
-    const categoryDesc = posts.length > 0 ? (posts[0].category_description || `Artigos e análises na categoria ${categoryTitle}`) : `Artigos e análises na categoria ${categoryTitle}`;
+    if (posts.length === 0) {
+      return res.status(404).send(`<!DOCTYPE html><html lang="pt-BR"><head><meta charset="UTF-8"><meta name="robots" content="noindex"><title>Categoria não encontrada | VibesFilm</title></head><body><h1>Categoria não encontrada</h1><p>Nenhum artigo publicado encontrado nesta categoria. <a href="/">Voltar para a página inicial</a></p></body></html>`);
+    }
+
+    const categoryTitle = posts[0].category_title || categorySlug;
+    const categoryDesc = posts[0].category_description || `Artigos e análises na categoria ${categoryTitle}`;
 
     const html = renderArchiveHTML(posts, `Categoria: ${categoryTitle}`, categoryDesc, `/categoria/${categorySlug}`);
 
@@ -338,6 +345,10 @@ const tagBotHandler = async (req: Request, res: Response) => {
     }
 
     const posts = (postsResult.data as any).articles || [];
+    if (posts.length === 0) {
+      return res.status(404).send(`<!DOCTYPE html><html lang="pt-BR"><head><meta charset="UTF-8"><meta name="robots" content="noindex"><title>Tag não encontrada | VibesFilm</title></head><body><h1>Tag não encontrada</h1><p>Nenhum artigo publicado encontrado para esta tag. <a href="/">Voltar para a página inicial</a></p></body></html>`);
+    }
+
     const tagTitle = tagSlug.split('-').map(word => word.charAt(0).toUpperCase() + word.slice(1)).join(' ');
 
     const html = renderArchiveHTML(posts, `Tag: ${tagTitle}`, `Artigos e análises de filmes relacionados à tag ${tagTitle}`, `/blog/tag/${tagSlug}`);

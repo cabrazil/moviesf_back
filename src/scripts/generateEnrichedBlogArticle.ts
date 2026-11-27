@@ -34,9 +34,11 @@ interface TMDBImage {
   vote_average: number;
   width: number;
   height: number;
+  iso_639_1?: string | null;
 }
 
 interface ProcessedImage {
+  role: 'cover' | 'body_1' | 'body_2';
   url: string;
   alt: string;
   originalUrl: string;
@@ -288,10 +290,10 @@ async function generateImageAlt(
     actorsDesc = top2[0].character ? `${top2[0].actor} como ${top2[0].character}` : top2[0].actor;
   }
 
-  const defaultAdjective = imageNum === 1 ? 'dramática' : 'reflexiva';
+  const defaultAdjective = imageNum === 1 ? 'dramática' : imageNum === 2 ? 'reflexiva' : 'marcante';
   const fallbackAlt = actorsDesc
-    ? `${actorsDesc} em cena ${defaultAdjective} do filme ${movieTitle} (${movieYear}).`
-    : `Cena ${defaultAdjective} do filme ${movieTitle} (${movieYear}).`;
+    ? `${actorsDesc} em cena ${defaultAdjective} em ${movieTitle} (${movieYear})`
+    : `Cena ${defaultAdjective} de ${movieTitle} (${movieYear})`;
 
   if (!actorsDesc) {
     return fallbackAlt;
@@ -302,16 +304,16 @@ async function generateImageAlt(
 Protagonistas e personagens principais: ${actorsDesc}
 
 FORMATO OBRIGATÓRIO (siga exatamente este padrão):
-"${actorsDesc} em cena [adjetivo da cena adequado ao filme, ex: dramática, reflexiva, contemplativa, intensa ou emocionante] do filme ${movieTitle} (${movieYear})."
+"${actorsDesc} [complemento curto descrevendo o clima/ação da cena] em ${movieTitle} (${movieYear})"
 
 Exemplo:
-"Frances McDormand como Fern e David Strathairn como Dave em cena dramática do filme Nomadland (2021)."
+"Justin Timberlake como Eddie Palmer e Ryder Allen como Sam em cena contemplativa em Palmer (2021)"
 
 REGRAS:
-- Deve conter obrigatoriamente: "${actorsDesc}"
-- Adicione um adjetivo coerente com a cena (ex: dramática, reflexiva, contemplativa, intensa, marcante)
-- Termine exatamente com "do filme ${movieTitle} (${movieYear})."
-- Mantenha em uma única linha, sem aspas adicionais, sem markdown.
+- Cite obrigatoriamente os atores/personagens: "${actorsDesc}"
+- Complemente com uma descrição natural e concisa da cena (ex: em cena dramática, caminhando juntos, em momento reflexivo)
+- Termine EXATAMENTE com "${movieTitle} (${movieYear})" (nome do filme em português e ano entre parênteses)
+- Mantenha em uma única linha, sem aspas adicionais, sem ponto final extra e sem markdown.
 
 Retorne APENAS o texto ALT final.`;
 
@@ -387,31 +389,63 @@ async function processImages(
     return [];
   }
 
-  // Fiscal de Qualidade: Largura >= 1200px
-  const highResBackdrops = images.backdrops.filter(img => img.width >= 1200);
-  const highResStills = images.stills.filter(img => img.width >= 1200);
+  // Fiscal de Qualidade: Mínimo Full HD (1920x1080), com fallback para >= 1200px se necessário
+  const sortPool = (pool: TMDBImage[]) =>
+    [...pool].sort((a, b) => {
+      // Priorizar imagens limpas sem texto (iso_639_1 === null)
+      const aClean = a.iso_639_1 === null || a.iso_639_1 === undefined ? 1 : 0;
+      const bClean = b.iso_639_1 === null || b.iso_639_1 === undefined ? 1 : 0;
+      if (aClean !== bClean) return bClean - aClean;
+      return (b.vote_average || 0) - (a.vote_average || 0);
+    });
 
-  if (highResBackdrops.length === 0 && images.backdrops.length > 0) {
-    console.warn(`⚠️  Aviso de Qualidade: Nenhuma cena de fundo (backdrop) atingiu 1200px. Usando a de maior média.`);
-  }
-  if (highResStills.length === 0 && images.stills.length > 0) {
-    console.warn(`⚠️  Aviso de Qualidade: Nenhum frame (still) atingiu 1200px. Usando o de maior média.`);
+  const fullHdBackdrops = sortPool(images.backdrops.filter(img => img.width >= 1920 && img.height >= 1080));
+  const hdBackdrops = sortPool(images.backdrops.filter(img => img.width >= 1200));
+  const fallbackBackdrops = sortPool(images.backdrops);
+
+  const fullHdStills = sortPool(images.stills.filter(img => img.width >= 1920 && img.height >= 1080));
+  const hdStills = sortPool(images.stills.filter(img => img.width >= 1200));
+  const fallbackStills = sortPool(images.stills);
+
+  const backdropPool = fullHdBackdrops.length >= 3
+    ? fullHdBackdrops
+    : hdBackdrops.length > 0
+      ? [...fullHdBackdrops, ...hdBackdrops.filter(b => !fullHdBackdrops.some(f => f.file_path === b.file_path))]
+      : fallbackBackdrops;
+
+  const stillPool = fullHdStills.length > 0 ? fullHdStills : (hdStills.length > 0 ? hdStills : fallbackStills);
+
+  if (fullHdBackdrops.length < 3) {
+    console.warn(`⚠️  Aviso de Qualidade: Apenas ${fullHdBackdrops.length} backdrop(s) atingiram 1920x1080. Completando com maior resolução disponível.`);
   }
 
-  const sortedBackdrops = (highResBackdrops.length > 0 ? highResBackdrops : images.backdrops)
-    .sort((a, b) => (b.vote_average || 0) - (a.vote_average || 0));
+  // Selecionar até 3 imagens distintas: 1 capa principal + 2 imagens distribuídas no corpo do artigo
+  const selectedImages: { role: 'cover' | 'body_1' | 'body_2'; type: 'backdrop' | 'still'; data: TMDBImage }[] = [];
+  const usedPaths = new Set<string>();
 
-  const selectedImages: { type: 'backdrop' | 'still'; data: TMDBImage }[] = [];
-  if (sortedBackdrops[0]) {
-    selectedImages.push({ type: 'backdrop', data: sortedBackdrops[0] });
+  const pickNext = (pool: TMDBImage[], type: 'backdrop' | 'still', role: 'cover' | 'body_1' | 'body_2') => {
+    const candidate = pool.find(img => !usedPaths.has(img.file_path));
+    if (candidate) {
+      usedPaths.add(candidate.file_path);
+      selectedImages.push({ role, type, data: candidate });
+      return true;
+    }
+    return false;
+  };
+
+  // 1. Capa principal (preferência backdrop 1920x1080)
+  if (!pickNext(backdropPool, 'backdrop', 'cover')) {
+    pickNext(stillPool, 'still', 'cover');
   }
-  // Se houver stills no TMDB usa still; caso contrário usa o 2º melhor backdrop para garantir sempre 2 imagens
-  if (highResStills.length > 0 || images.stills.length > 0) {
-    const stillPool = highResStills.length > 0 ? highResStills : images.stills;
-    const bestStill = stillPool.sort((a, b) => (b.vote_average || 0) - (a.vote_average || 0))[0];
-    selectedImages.push({ type: 'still', data: bestStill });
-  } else if (sortedBackdrops[1]) {
-    selectedImages.push({ type: 'still', data: sortedBackdrops[1] });
+
+  // 2. Imagem 1 do texto (preferência backdrop limpo 1920x1080; fallback still)
+  if (!pickNext(backdropPool, 'backdrop', 'body_1')) {
+    pickNext(stillPool, 'still', 'body_1');
+  }
+
+  // 3. Imagem 2 do texto (preferência still 1920x1080; fallback backdrop)
+  if (!pickNext(stillPool, 'still', 'body_2')) {
+    pickNext(backdropPool, 'backdrop', 'body_2');
   }
 
   const processedImages: ProcessedImage[] = [];
@@ -427,19 +461,20 @@ async function processImages(
   }
 
   for (let i = 0; i < selectedImages.length; i++) {
-    const { type, data } = selectedImages[i];
+    const { role, type, data } = selectedImages[i];
     const imageNum = i + 1;
+    const fileSuffix = role === 'cover' ? 'cover' : role === 'body_1' ? '1' : '2';
 
-    console.log(`  [${imageNum}/${selectedImages.length}] Processando ${type}...`);
+    console.log(`  [${imageNum}/${selectedImages.length}] Processando ${role} (${type} ${data.width}x${data.height})...`);
 
     const tmdbImageUrl = `https://image.tmdb.org/t/p/original${data.file_path}`;
-    const tempPath = path.join(tempDir, `tmdb_${movie.tmdbId}_${type}.webp`);
+    const tempPath = path.join(tempDir, `tmdb_${movie.tmdbId}_${fileSuffix}.webp`);
 
     await downloadAndConvertImage(tmdbImageUrl, tempPath);
     console.log(`    ✓ Download e conversão WebP`);
 
     const safeTitle = movie.title.replace(/[^a-z0-9]/gi, '_').toLowerCase();
-    const remotePath = `blog-content/${safeTitle}_${movie.year}_${imageNum}.webp`;
+    const remotePath = `blog-content/${safeTitle}_${movie.year}_${fileSuffix}.webp`;
 
     const publicUrl = await uploadToSupabase(tempPath, remotePath);
 
@@ -454,6 +489,7 @@ async function processImages(
     console.log(`    ✓ ALT gerado: "${alt}"`);
 
     processedImages.push({
+      role,
       url: publicUrl,
       alt,
       originalUrl: tmdbImageUrl
@@ -627,14 +663,18 @@ async function generateBlogArticle() {
 Nas citações de diretores e atores do filme, restrinja para no MÁXIMO 4 exibições com link no texto todo do artigo (exemplo: <a href="https://www.imdb.com/name/nm0000520/" target="_blank" rel="noopener">Michael Mann</a>). Se mencionar outros nomes além desses 4 ou repetir menções, cite apenas em texto puro, sem a tag <a>.\n`;
     }
 
+    const coverImage = processedImages.find(img => img.role === 'cover') || processedImages[0];
+    const bodyImages = processedImages.filter(img => img.role !== 'cover');
+    const bodyImgsForLayout = bodyImages.length > 0 ? bodyImages : processedImages;
+
     let imagesSection = '';
-    if (processedImages.length > 0) {
+    if (bodyImgsForLayout.length > 0) {
       imagesSection = '\n\n**IMAGENS PROCESSADAS (POSIÇÕES OBRIGATÓRIAS):**\n';
-      if (processedImages[0]) {
-        imagesSection += `- Imagem 1 (Inserir OBRIGATORIAMENTE logo após o primeiro parágrafo da introdução):\n<p><img src="${processedImages[0].url}" alt="${processedImages[0].alt}"></p>\n`;
+      if (bodyImgsForLayout[0]) {
+        imagesSection += `- Imagem 1 (Inserir OBRIGATORIAMENTE logo após o primeiro parágrafo da introdução):\n<p><img src="${bodyImgsForLayout[0].url}" alt="${bodyImgsForLayout[0].alt}"></p>\n`;
       }
-      if (processedImages[1]) {
-        imagesSection += `- Imagem 2 (Inserir OBRIGATORIAMENTE logo após o parágrafo introdutório de "## A Atmosfera Dominante...", antes de "### O que ressoa nesta experiência:"):\n<p><img src="${processedImages[1].url}" alt="${processedImages[1].alt}"></p>\n`;
+      if (bodyImgsForLayout[1]) {
+        imagesSection += `- Imagem 2 (Inserir OBRIGATORIAMENTE logo após o parágrafo introdutório de "## A Atmosfera Dominante...", antes de "### O que ressoa nesta experiência:"):\n<p><img src="${bodyImgsForLayout[1].url}" alt="${bodyImgsForLayout[1].alt}"></p>\n`;
       }
     }
 
@@ -707,23 +747,19 @@ Desenvolva a introdução em **pelo menos 2 parágrafos** bem estruturados.
 No primeiro parágrafo, defina a premissa central e o impacto imediato do filme. É OBRIGATÓRIO citar o diretor (${movie.director}) e o elenco principal (${castNames}) diretamente no corpo deste primeiro parágrafo da introdução.
 
 Logo após este primeiro parágrafo, insira a Imagem 1:
-${processedImages[0] ? `<p><img src="${processedImages[0].url}" alt="${processedImages[0].alt}"></p>` : ''}
+${bodyImgsForLayout[0] ? `<p><img src="${bodyImgsForLayout[0].url}" alt="${bodyImgsForLayout[0].alt}"></p>` : ''}
 
 No segundo parágrafo, aprofunde o tom da obra e prepare o leitor para o que sentirá, terminando com uma frase original que defina a vibe ou o tom emocional geral (por exemplo, conectando a atmosfera da história com uma sensação cotidiana, sem usar frases prontas ou o nome do blog).
 
-<h3>⚠️ Nota de Curadoria: ${movie.title} (${movie.year})</h3>
-<p>Com base no alerta a seguir, escreva no máximo 2 frases que preparem o leitor emocionalmente para o que vai encontrar no filme, sem usar termos clínicos, criminais ou explícitos.
-Alerta original (use apenas como referência de contexto, não copie os termos): "${movie.contentWarnings}".
+<h3>⚠️ Alerta de Conteúdo: ${movie.title} (${movie.year})</h3>
+<p>Com base exclusivamente no alerta original abaixo, escreva **1 única frase objetiva e direta** (máximo 20 palavras) informando os principais pontos de atenção do filme (ex: "Contém temas de preconceito, bullying, uso de álcool/drogas, linguagem forte e conflitos familiares.").
+Alerta original: "${movie.contentWarnings}".
 
 REGRAS OBRIGATÓRIAS para esta seção:
-- PROIBIDO usar os termos: "abuso sexual", "estupro", "pedofilia", "assassinato", "homicídio", "violência sexual" ou qualquer linguagem de boletim policial.
-- Em vez disso, use expressões focadas no impacto emocional e na trama. Exemplos de substituições:
-  • "assassinato de uma criança" → "a perda trágica e violenta de uma criança"
-  • "abuso sexual" → "violência profunda contra uma criança" ou "um crime que marca a história de forma irreparatível"
-  • "estupro" → "uma violência que a trama não suaviza"
-- O tom deve ser de um curador que avisa com respeito, não de um laudo médico ou notícia policial.
-- Não invente conteúdo que não esteja no alerta original. Não dramatize.
-- Termine com uma frase que sinalize preparo emocional, como: "A narrativa não poupa o leitor, mas tem um propósito claro." ou equivalente.
+- Seja estritamente factual e objetivo. NUNCA romantize, dramatize ou escreva frases motivacionais/poéticas (PROIBIDO usar expressões como "a narrativa não poupa", "prepara o leitor", "emoção com propósito", etc.).
+- Caso o alerta original indique que não há alertas relevantes, responda apenas: "Sem alertas de conteúdo significativos."
+- PROIBIDO usar termos gráficos ou de boletim policial ("abuso sexual", "estupro", "pedofilia", "assassinato", "homicídio", "violência sexual"). Quando necessário, use equivalentes editoriais neutros (ex: "violência contra criança", "agressão grave", "perda trágica e violenta").
+- Não invente conteúdo que não esteja no alerta original.
 </p>
 
 ## O Que Torna "${movie.title}" Tão [Adjetivo Dinâmico]?
@@ -738,7 +774,7 @@ Nesta seção, faça a **Análise Conceitual e Semântica**.
 Comece com um parágrafo introdutório (2-3 frases) que descreva a sensação geral que permeia o filme, destacando qual é a emoção primária (ex: Melancolia, Tensão, Euforia).
 
 Logo após este parágrafo introdutório, insira a Imagem 2:
-${processedImages[1] ? `<p><img src="${processedImages[1].url}" alt="${processedImages[1].alt}"></p>` : ''}
+${bodyImgsForLayout[1] ? `<p><img src="${bodyImgsForLayout[1].url}" alt="${bodyImgsForLayout[1].alt}"></p>` : ''}
 
 SOMENTE DEPOIS desta imagem, pule uma linha e escreva exatamente: "### O que ressoa nesta experiência:"
 
@@ -798,6 +834,13 @@ Feche com: "Quer saber onde assistir, ver o elenco completo e mais detalhes? Con
       
       // Validar e limpar seo_title e meta_description no frontmatter
       frontmatter = cleanAndValidateSEO(frontmatter);
+
+      // Inserir capa principal (image_url e image_alt) logo abaixo de excerpt_2 no cabeçalho YAML
+      if (coverImage) {
+        const safeAlt = coverImage.alt.replace(/"/g, '\\"');
+        const coverLines = `image_url: "${coverImage.url}"\nimage_alt: "${safeAlt}"\n`;
+        frontmatter = frontmatter.replace(/\n---\n$/, `\n${coverLines}---\n`);
+      }
     }
 
     // Remover <h2>Introdução</h2> ou ## Introdução se gerado pela IA
@@ -809,10 +852,10 @@ Feche com: "Quer saber onde assistir, ver o elenco completo e mais detalhes? Con
     bodyPart = bodyPart.replace(/<p><img\s+[^>]*><\/p>\s*/gi, '');
 
     // 1. Inserir primeira imagem DEPOIS DO PRIMEIRO PARÁGRAFO da introdução
-    if (processedImages.length > 0) {
-      const imageHtml1 = `<p><img src="${processedImages[0].url}" alt="${processedImages[0].alt}"></p>`;
+    if (bodyImgsForLayout.length > 0) {
+      const imageHtml1 = `<p><img src="${bodyImgsForLayout[0].url}" alt="${bodyImgsForLayout[0].alt}"></p>`;
       
-      const introMatch = bodyPart.match(/(##[^\n]+\n(?:[^\n]+\n)*?\n)([\s\S]*?)(<h3>\s*⚠️\s*Nota de Curadoria|##\s*O Que Torna)/i);
+      const introMatch = bodyPart.match(/(##[^\n]+\n(?:[^\n]+\n)*?\n)([\s\S]*?)(<h3>\s*⚠️\s*(?:Alerta de Conteúdo|Nota de Curadoria)|##\s*O Que Torna)/i);
       let insertedImg1 = false;
 
       if (introMatch) {
@@ -832,7 +875,7 @@ Feche com: "Quer saber onde assistir, ver o elenco completo e mais detalhes? Con
       }
 
       if (!insertedImg1) {
-        const fallbackRegex = /(## O Que Torna|<h3>\s*⚠️\s*Nota de Curadoria)/i;
+        const fallbackRegex = /(## O Que Torna|<h3>\s*⚠️\s*(?:Alerta de Conteúdo|Nota de Curadoria))/i;
         if (fallbackRegex.test(bodyPart)) {
           bodyPart = bodyPart.replace(fallbackRegex, `${imageHtml1}\n\n$1`);
           console.log('  ✓ Imagem 1 posicionada via fallback');
@@ -841,8 +884,8 @@ Feche com: "Quer saber onde assistir, ver o elenco completo e mais detalhes? Con
     }
 
     // 2. Inserir segunda imagem DEPOIS DO PARÁGRAFO DE "A Atmosfera Dominante" (antes de "O que ressoa...")
-    if (processedImages.length > 1) {
-      const imageHtml2 = `<p><img src="${processedImages[1].url}" alt="${processedImages[1].alt}"></p>`;
+    if (bodyImgsForLayout.length > 1) {
+      const imageHtml2 = `<p><img src="${bodyImgsForLayout[1].url}" alt="${bodyImgsForLayout[1].alt}"></p>`;
       const resonanceRegex = /(###\s*O que ressoa nesta experi[êe]ncia:?)/i;
 
       if (resonanceRegex.test(bodyPart)) {
@@ -930,6 +973,10 @@ Feche com: "Quer saber onde assistir, ver o elenco completo e mais detalhes? Con
     console.log(`\n✅ Artigo gerado e enriquecido!`);
     console.log(`📂 ${filePath}`);
     console.log(`📸 Imagens: ${processedImages.length}`);
+    if (coverImage) {
+      console.log(`🖼️  Capa: ${coverImage.url}`);
+      console.log(`   ALT Capa: "${coverImage.alt}"`);
+    }
     console.log(`🏷️  Tags (O que ressoa nesta experiência): ${chosenTags.join(', ')}`);
     console.log(`🔗 Links IMDb: ${Math.min(imdbOccurrence, MAX_IMDB_LINKS)}`);
 
@@ -963,12 +1010,12 @@ Feche com: "Quer saber onde assistir, ver o elenco completo e mais detalhes? Con
       
       const tagIds = await getOrCreateTags(blogId, chosenTags);
 
-      const rawImageUrl = processedImages[0]?.url || movie.thumbnail || '';
+      const rawImageUrl = coverImage?.url || movie.thumbnail || '';
       const imageUrl = rawImageUrl.replace(
         'https://dadrodpfylduydjbdxpy.supabase.co/storage/v1/object/public/movie-images/',
         'https://images.vibesfilm.com/'
       );
-      const imageAlt = processedImages[0]?.alt || `Cena do filme ${movie.title}`;
+      const imageAlt = coverImage?.alt || `Cena de ${movie.title} (${movie.year})`;
 
       const aiModelUsed = args.model || aiConfig.model;
 

@@ -170,10 +170,14 @@ router.get('/categories.xml', async (req, res) => {
     }
 
     const query = `
-      SELECT slug, "updatedAt"
-      FROM "Category"
-      WHERE "blogId" = 3
-      ORDER BY title ASC
+      SELECT c.slug, c."updatedAt"
+      FROM "Category" c
+      WHERE c."blogId" = 3
+        AND EXISTS (
+          SELECT 1 FROM "Article" a
+          WHERE a."categoryId" = c.id AND a."blogId" = 3 AND a.published = true
+        )
+      ORDER BY c.title ASC
     `;
 
     const categories = await prismaBlog.$queryRawUnsafe(query) as any[];
@@ -212,10 +216,15 @@ router.get('/tags.xml', async (req, res) => {
     }
 
     const query = `
-      SELECT slug, "updatedAt"
-      FROM "Tag"
-      WHERE "blogId" = 3
-      ORDER BY name ASC
+      SELECT t.slug, t."updatedAt"
+      FROM "Tag" t
+      WHERE t."blogId" = 3
+        AND EXISTS (
+          SELECT 1 FROM "_ArticleToTag" att
+          INNER JOIN "Article" a ON att."A" = a.id
+          WHERE att."B" = t.id AND a."blogId" = 3 AND a.published = true
+        )
+      ORDER BY t.name ASC
     `;
 
     const tags = await prismaBlog.$queryRawUnsafe(query) as any[];
