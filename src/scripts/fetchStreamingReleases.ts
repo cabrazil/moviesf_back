@@ -25,6 +25,8 @@ type ReleaseMovie = {
   year: number;
   releaseDate: string;
   overview: string;
+  genres: string[];
+  originalLanguage: string;
   posterPath: string | null;
   voteAverage: number;
   voteCount: number;
@@ -34,6 +36,14 @@ type ReleaseMovie = {
   movieId?: string | null;
   movieSlug?: string | null;
   existingMovieTitle?: string | null;
+};
+
+const GENRE_MAP: Record<number, string> = {
+  28: 'Ação', 12: 'Aventura', 16: 'Animação', 35: 'Comédia', 80: 'Crime',
+  99: 'Documentário', 18: 'Drama', 10751: 'Família', 14: 'Fantasia',
+  36: 'História', 27: 'Terror', 10402: 'Música', 9648: 'Mistério',
+  10749: 'Romance', 878: 'Ficção Científica', 10770: 'Telefilme',
+  53: 'Thriller', 10752: 'Guerra', 37: 'Faroeste'
 };
 
 // Mapeamento de provedores suportados no Brasil
@@ -166,14 +176,6 @@ async function fetchUpcoming(jsonOutput: boolean, minRating: number, pages: numb
     voteCount: number;
     popularity: number;
     genres: string[];
-  };
-
-  const GENRE_MAP: Record<number, string> = {
-    28: 'Ação', 12: 'Aventura', 16: 'Animação', 35: 'Comédia', 80: 'Crime',
-    99: 'Documentário', 18: 'Drama', 10751: 'Família', 14: 'Fantasia',
-    36: 'História', 27: 'Terror', 10402: 'Música', 9648: 'Mistério',
-    10749: 'Romance', 878: 'Ficção Científica', 10770: 'Telefilme',
-    53: 'Thriller', 10752: 'Guerra', 37: 'Faroeste'
   };
 
   const allMovies: UpcomingMovie[] = [];
@@ -392,9 +394,24 @@ async function main() {
     };
   });
 
-  const finalMovies = onlyNew
+  const compactOutput = parseBooleanArg(args.compact, false);
+  const excludeGenresRaw = typeof (args['exclude-genres'] ?? args.exclude_genres) === 'string'
+    ? String(args['exclude-genres'] ?? args.exclude_genres)
+    : '';
+  const excludedGenres = excludeGenresRaw
+    .split(',')
+    .map(g => normalize(g.trim()))
+    .filter(Boolean);
+
+  const finalMoviesBase = onlyNew
     ? validatedMovies.filter(movie => !movie.existsInDb)
     : validatedMovies;
+
+  const finalMovies = excludedGenres.length > 0
+    ? finalMoviesBase.filter(movie =>
+        !movie.genres.some(g => excludedGenres.includes(normalize(g)))
+      )
+    : finalMoviesBase;
 
   if (jsonOutput) {
     console.log(JSON.stringify(finalMovies, null, 2));
@@ -405,14 +422,39 @@ async function main() {
   const newCount = validatedMovies.length - existingCount;
 
   console.log(`Validacao DB: ${validatedMovies.length} candidatos | ${newCount} novos | ${existingCount} existentes`);
+  if (excludedGenres.length > 0) {
+    console.log(`Filtro gêneros excluídos (${excludeGenresRaw}): ${finalMovies.length} exibidos`);
+  }
   console.log(`Resultado final: ${finalMovies.length} filmes (onlyNew=${onlyNew})`);
 
-  finalMovies.forEach(movie => {
+  if (compactOutput) {
+    finalMovies.forEach(movie => {
+      const status = movie.existsInDb
+        ? `[EXISTE id=${movie.movieId ?? '-'} tmdb=${movie.tmdbId}]`
+        : `[NOVO tmdb=${movie.tmdbId}]`;
+
+      console.log(`  ${status} ${movie.title} (${movie.year}) rating=${movie.voteAverage} votos=${movie.voteCount} providers=${movie.providers.join(', ')}`);
+    });
+    return;
+  }
+
+  console.log('━'.repeat(80));
+  finalMovies.forEach((movie, idx) => {
     const status = movie.existsInDb
       ? `[EXISTE id=${movie.movieId ?? '-'} tmdb=${movie.tmdbId}]`
       : `[NOVO tmdb=${movie.tmdbId}]`;
+    const genresStr = movie.genres.length > 0 ? movie.genres.join(', ') : 'N/A';
+    const overviewStr = movie.overview
+      ? (movie.overview.length > 200 ? movie.overview.substring(0, 197).trim() + '...' : movie.overview)
+      : 'Sinopse indisponível em PT-BR no TMDB.';
 
-    console.log(`  ${status} ${movie.title} (${movie.year}) rating=${movie.voteAverage} providers=${movie.providers.join(', ')}`);
+    console.log(`${idx + 1}. ${status} ${movie.title} (${movie.year})`);
+    console.log(`   ⭐ ${movie.voteAverage.toFixed(2)} (${movie.voteCount} votos) | 🎭 ${genresStr} | 🌐 ${movie.originalLanguage} | 📺 ${movie.providers.join(', ')}`);
+    console.log(`   📖 ${overviewStr}`);
+    if (!movie.existsInDb) {
+      console.log(`   👉 npx ts-node src/scripts/curateMovie.ts --tmdbId=${movie.tmdbId}`);
+    }
+    console.log('━'.repeat(80));
   });
 }
 
@@ -443,6 +485,10 @@ async function processMovie(tmdbMovie: any, targetProviders: string[], minRating
     availableProviders = targetProviders;
   }
 
+  const genres = Array.isArray(tmdbMovie.genre_ids)
+    ? tmdbMovie.genre_ids.map((id: number) => GENRE_MAP[id]).filter(Boolean)
+    : [];
+
   return {
     tmdbId: tmdbMovie.id,
     title: tmdbMovie.title,
@@ -450,6 +496,8 @@ async function processMovie(tmdbMovie: any, targetProviders: string[], minRating
     year: parseInt(tmdbMovie.release_date.split('-')[0]),
     releaseDate: tmdbMovie.release_date,
     overview: tmdbMovie.overview,
+    genres,
+    originalLanguage: tmdbMovie.original_language || 'N/A',
     posterPath: tmdbMovie.poster_path
       ? `https://image.tmdb.org/t/p/w500${tmdbMovie.poster_path}`
       : null,

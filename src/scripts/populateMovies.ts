@@ -1127,14 +1127,14 @@ export async function searchMovie(title?: string, year?: number, tmdbId?: number
   }
 }
 
-export async function processSingleMovie(title: string, year?: number, dryRun: boolean = false): Promise<{ success: boolean; duplicate: boolean; movieId?: string; tmdbId?: number }> {
-  console.log(`\n=== Processando filme: ${title}${year ? ` (${year})` : ''} ===`);
+export async function processSingleMovie(title: string, year?: number, dryRun: boolean = false, tmdbId?: number): Promise<{ success: boolean; duplicate: boolean; movieId?: string; tmdbId?: number }> {
+  console.log(`\n=== Processando filme: ${title || `TMDB ${tmdbId}`}${year ? ` (${year})` : ''} ===`);
   if (dryRun) {
     console.log(`🔍 MODO DRY-RUN: Apenas logs, sem salvar no banco`);
   }
 
   try {
-    const movieResult = await searchMovie(title, year);
+    const movieResult = await searchMovie(title || undefined, year, tmdbId);
 
     if (movieResult) {
       const { movie, platforms, streamingData, director, certification, keywords, cast } = movieResult;

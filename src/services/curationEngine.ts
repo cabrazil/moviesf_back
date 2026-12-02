@@ -531,9 +531,9 @@ export async function evaluateMovie(
     if (verbose) {
       console.log(`   🔍 Filme não encontrado no banco local. Executando ingestão multilíngue TMDB...`);
     }
-    const ingest = await processSingleMovie(title, year);
+    const ingest = await processSingleMovie(title, year, false, tmdbId);
     if (!ingest.success || !ingest.movieId) {
-      throw new Error(`Falha na ingestão do filme "${title}" no TMDB/OMDb.`);
+      throw new Error(`Falha na ingestão do filme "${title || `TMDB ${tmdbId}`}" no TMDB/OMDb.`);
     }
     movie = await prisma.movie.findUnique({ where: { id: ingest.movieId }, select: selectFields });
   } else if (verbose) {
