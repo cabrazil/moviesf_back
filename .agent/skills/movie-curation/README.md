@@ -74,7 +74,7 @@ Dominar completamente o sistema de curadoria automatizada de filmes, incluindo:
 | `orchestrator.ts` | Curadoria completa automatizada |
 | `testAIProviders.ts` | Teste e comparação de providers |
 | `healthCheck.ts` | Verificação de integridade |
-| `duplicateMovieSuggestion.ts` | Duplicar sugestões |
+| `replaceMovieSuggestion.ts` | Duplicar ou substituir sugestões (--deleteBase) |
 
 ## 💡 Dicas Rápidas
 

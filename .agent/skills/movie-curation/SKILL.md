@@ -64,7 +64,7 @@ Testes comparativos mostraram que o `curateMovie.ts` via Jev Engine:
 | `analyzeMovieSentiments.ts` | Análise manual de sentimentos |
 | `discoverAndCurateAutomated.ts` | Curadoria manual por etapas |
 | `orchestrator.ts` | **Legado** — substituído pelo `curateMovie.ts` |
-| `duplicateMovieSuggestion.ts` | Duplicação de sugestões entre jornadas |
+| `replaceMovieSuggestion.ts` | Duplica ou substitui (--deleteBase) sugestões entre jornadas |
 | `healthCheck.ts` | Verificação de integridade do sistema |
 | `reprocessMovieSentiments.ts` | Reprocessa relevanceScore e reflexão |
 
@@ -229,7 +229,7 @@ npx ts-node src/scripts/curateMovie.ts --title="Filme" --year=2024
 ```bash
 # --journeyOptionFlowId=61 → destino
 # --baseJourneyOptionFlowId=6 → origem (buscar na tabela MovieSuggestionFlow)
-npx ts-node src/scripts/duplicateMovieSuggestion.ts \
+npx ts-node src/scripts/replaceMovieSuggestion.ts \
   --title="John Wick 4" --year=2023 \
   --journeyOptionFlowId=61 --baseJourneyOptionFlowId=6
 ```

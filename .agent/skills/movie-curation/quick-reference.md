@@ -65,7 +65,7 @@ npx ts-node src/scripts/testAIProviders.ts
 npx ts-node src/scripts/healthCheck.ts
 
 # Duplicar sugestão
-npx ts-node src/scripts/duplicateMovieSuggestion.ts "TÍTULO" ANO JOURNEY_ID
+npx ts-node src/scripts/replaceMovieSuggestion.ts "TÍTULO" ANO JOURNEY_ID
 ```
 
 ### Scripts Individuais (Uso Avançado)

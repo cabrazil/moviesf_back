@@ -1,5 +1,7 @@
 import 'dotenv/config';
 import axios from 'axios';
+import * as readline from 'readline';
+import { spawnSync } from 'child_process';
 import { PrismaClient } from '@prisma/client';
 
 const prisma = new PrismaClient();
@@ -395,6 +397,8 @@ async function main() {
   });
 
   const compactOutput = parseBooleanArg(args.compact, false);
+  const pickMode = parseBooleanArg(args.pick ?? args.interactive, false);
+  const curateProvider = typeof args.provider === 'string' ? args.provider.trim() : '';
   const excludeGenresRaw = typeof (args['exclude-genres'] ?? args.exclude_genres) === 'string'
     ? String(args['exclude-genres'] ?? args.exclude_genres)
     : '';
@@ -428,13 +432,16 @@ async function main() {
   console.log(`Resultado final: ${finalMovies.length} filmes (onlyNew=${onlyNew})`);
 
   if (compactOutput) {
-    finalMovies.forEach(movie => {
+    finalMovies.forEach((movie, idx) => {
       const status = movie.existsInDb
         ? `[EXISTE id=${movie.movieId ?? '-'} tmdb=${movie.tmdbId}]`
         : `[NOVO tmdb=${movie.tmdbId}]`;
 
-      console.log(`  ${status} ${movie.title} (${movie.year}) rating=${movie.voteAverage} votos=${movie.voteCount} providers=${movie.providers.join(', ')}`);
+      console.log(`  ${idx + 1}. ${status} ${movie.title} (${movie.year}) rating=${movie.voteAverage} votos=${movie.voteCount} providers=${movie.providers.join(', ')}`);
     });
+    if (pickMode && finalMovies.length > 0) {
+      await runInteractivePick(finalMovies, curateProvider);
+    }
     return;
   }
 
@@ -456,6 +463,133 @@ async function main() {
     }
     console.log('━'.repeat(80));
   });
+
+  if (pickMode && finalMovies.length > 0) {
+    await runInteractivePick(finalMovies, curateProvider);
+  }
+}
+
+function askQuestion(rl: readline.Interface, promptText: string): Promise<string> {
+  return new Promise(resolve => {
+    rl.question(promptText, answer => resolve(answer.trim()));
+  });
+}
+
+function parseSelectionIndices(input: string, maxLength: number): number[] {
+  const cleaned = input.trim().toLowerCase();
+  if (!cleaned || ['0', 'q', 'quit', 'sair', 'exit'].includes(cleaned)) {
+    return [];
+  }
+  if (['all', 'todos', 'tudo', '*'].includes(cleaned)) {
+    return Array.from({ length: maxLength }, (_, i) => i);
+  }
+
+  const selected = new Set<number>();
+  const tokens = cleaned.split(/[\s,;]+/).filter(Boolean);
+
+  for (const token of tokens) {
+    const rangeMatch = token.match(/^(\d+)-(\d+)$/);
+    if (rangeMatch) {
+      const start = Math.max(1, parseInt(rangeMatch[1], 10));
+      const end = Math.min(maxLength, parseInt(rangeMatch[2], 10));
+      for (let n = Math.min(start, end); n <= Math.max(start, end); n++) {
+        if (n >= 1 && n <= maxLength) selected.add(n - 1);
+      }
+      continue;
+    }
+
+    const num = parseInt(token, 10);
+    if (!Number.isNaN(num) && num >= 1 && num <= maxLength) {
+      selected.add(num - 1);
+    }
+  }
+
+  return Array.from(selected).sort((a, b) => a - b);
+}
+
+function printBatchCommands(selectedMovies: ReleaseMovie[], providerFlag: string): void {
+  const entries = selectedMovies
+    .map(m => {
+      const safeLabel = `${m.title} (${m.year})`
+        .replace(/"/g, '\\"')
+        .replace(/'/g, "'\\''");
+      return `  "${m.tmdbId}|${safeLabel}"`;
+    })
+    .join('\n');
+
+  console.log('\n📋 === COMANDO PARA EXECUTAR NA VPS (DOCKER) ===\n');
+  console.log(`docker exec -it $(docker ps -q -f name=vibesfilm-moviesfback | head -n 1) bash -c '
+movies=(
+${entries}
+)
+for item in "\${movies[@]}"; do
+  tmdbId="\${item%%|*}"
+  label="\${item#*|}"
+  echo "=== Curando: $label [tmdbId=$tmdbId] ==="
+  npx ts-node src/scripts/curateMovie.ts --tmdbId="$tmdbId"${providerFlag} || echo "ERRO em: $label"
+done
+'`);
+
+  console.log('\n📋 === COMANDO DIRETO (LOCAL / DENTRO DO CONTAINER) ===\n');
+  const ids = selectedMovies.map(m => m.tmdbId).join(' ');
+  console.log(`for id in ${ids}; do npx ts-node src/scripts/curateMovie.ts --tmdbId=$id${providerFlag}; done\n`);
+}
+
+async function runInteractivePick(movies: ReleaseMovie[], curateProvider: string): Promise<void> {
+  const rl = readline.createInterface({
+    input: process.stdin,
+    output: process.stdout
+  });
+
+  try {
+    console.log('\n🎯 MODO INTERATIVO (--pick)');
+    const rawSelection = await askQuestion(
+      rl,
+      `Digite os números para adicionar (ex: 1,3,5 ou 1-4 ou "all" | Enter para sair): `
+    );
+
+    const indices = parseSelectionIndices(rawSelection, movies.length);
+    if (indices.length === 0) {
+      console.log('Nenhum filme selecionado. Encerrando.');
+      return;
+    }
+
+    const selectedMovies = indices.map(i => movies[i]);
+    console.log(`\n✅ ${selectedMovies.length} filme(s) selecionado(s):`);
+    selectedMovies.forEach((m, i) => {
+      console.log(`   ${i + 1}. ${m.title} (${m.year}) [tmdbId=${m.tmdbId}]`);
+    });
+
+    const action = await askQuestion(
+      rl,
+      `\nO que deseja fazer?\n  [1] Executar curateMovie.ts agora (sequencial)\n  [2] Apenas gerar o bloco de comando em lote\nEscolha (1/2, padrão=2): `
+    );
+
+    rl.close();
+
+    const providerFlag = curateProvider ? ` --provider=${curateProvider}` : '';
+
+    if (action === '1' || action.toLowerCase() === 'e') {
+      console.log(`\n🚀 Executando curadoria para ${selectedMovies.length} filme(s)...\n`);
+      for (let i = 0; i < selectedMovies.length; i++) {
+        const movie = selectedMovies[i];
+        console.log(`\n[${i + 1}/${selectedMovies.length}] 🎬 ${movie.title} (${movie.year}) [tmdbId=${movie.tmdbId}]`);
+        const args = ['ts-node', 'src/scripts/curateMovie.ts', `--tmdbId=${movie.tmdbId}`];
+        if (curateProvider) args.push(`--provider=${curateProvider}`);
+
+        const result = spawnSync('npx', args, { stdio: 'inherit' });
+        if (result.status !== 0) {
+          console.error(`❌ Falha ao curar "${movie.title}" (status=${result.status}). Continuando...`);
+        }
+      }
+      console.log('\n🏁 Lote finalizado!');
+      return;
+    }
+
+    printBatchCommands(selectedMovies, providerFlag);
+  } finally {
+    rl.close();
+  }
 }
 
 async function processMovie(tmdbMovie: any, targetProviders: string[], minRating: number): Promise<ReleaseMovie | null> {

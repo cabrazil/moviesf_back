@@ -166,7 +166,7 @@ npx ts-node src/scripts/orchestrator.ts \
   --ai-provider=auto
 
 # Depois, duplique para outra jornada
-npx ts-node src/scripts/duplicateMovieSuggestion.ts \
+npx ts-node src/scripts/replaceMovieSuggestion.ts \
   "Interstellar" 2014 65
 ```
 

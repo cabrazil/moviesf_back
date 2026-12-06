@@ -38,7 +38,8 @@ async function downloadImage(url: string, filepath: string): Promise<void> {
   });
 }
 
-async function downloadMovieThumbnail(params: { title?: string; year?: number; tmdbId?: number }) {
+async function downloadMovieThumbnail(params: { title?: string; year?: number; tmdbId?: number; size?: string }) {
+  const imageSize = params.size || 'w500';
   if (!TMDB_API_KEY) {
     console.error('❌ Erro: TMDB_API_KEY não configurada no arquivo .env');
     await prisma.$disconnect();
@@ -148,12 +149,13 @@ async function downloadMovieThumbnail(params: { title?: string; year?: number; t
       return;
     }
 
-    // Definir URL de download (tamanho w500)
-    const thumbnailUrl = `https://image.tmdb.org/t/p/w500${posterPath}`;
+    // Definir URL de download (padrão w500; use --size=original para Reels/alta resolução)
+    const thumbnailUrl = `https://image.tmdb.org/t/p/${imageSize}${posterPath}`;
 
     // Sanitizar o nome do arquivo
     const sanitizedTitle = sanitizeFilename(movieTitle);
-    const filename = `${sanitizedTitle}-${movieYear}.jpg`;
+    const sizeSuffix = imageSize === 'w500' ? '' : `-${imageSize}`;
+    const filename = `${sanitizedTitle}-${movieYear}${sizeSuffix}.jpg`;
     
     // Pasta de destino
     const tempDir = path.resolve(__dirname, '../../temp');
@@ -162,7 +164,7 @@ async function downloadMovieThumbnail(params: { title?: string; year?: number; t
     }
     const outputPath = path.join(tempDir, filename);
 
-    console.log(`\n📥 Baixando thumbnail (tamanho w500)...`);
+    console.log(`\n📥 Baixando thumbnail (tamanho ${imageSize})...`);
     console.log(`   URL de origem: ${thumbnailUrl}`);
     console.log(`   Destino: ${outputPath}`);
 
@@ -182,6 +184,7 @@ function main() {
   let title: string | undefined;
   let year: number | undefined;
   let tmdbId: number | undefined;
+  let size: string | undefined;
 
   for (let i = 0; i < args.length; i++) {
     if (args[i].startsWith('--title=')) {
@@ -190,6 +193,8 @@ function main() {
       year = parseInt(args[i].split('=')[1], 10);
     } else if (args[i].startsWith('--tmdbId=')) {
       tmdbId = parseInt(args[i].split('=')[1], 10);
+    } else if (args[i].startsWith('--size=')) {
+      size = args[i].split('=')[1].replace(/^["']|["']$/g, '').trim();
     }
   }
 
@@ -241,7 +246,7 @@ Exemplos:
     process.exit(1);
   }
 
-  downloadMovieThumbnail({ title, year, tmdbId });
+  downloadMovieThumbnail({ title, year, tmdbId, size });
 }
 
 main();
