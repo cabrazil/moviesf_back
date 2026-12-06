@@ -36,6 +36,7 @@ async function main() {
   let topCount = 3;
   let previewOnly = false;
   let replaceExisting = false;
+  let fullEvaluation = false;
 
   for (const arg of args) {
     if (arg.startsWith('--title=')) {
@@ -64,6 +65,8 @@ async function main() {
       previewOnly = true;
     } else if (arg === '--replace' || arg === '--reprocess') {
       replaceExisting = true;
+    } else if (arg === '--full') {
+      fullEvaluation = true;
     } else if (!arg.startsWith('--') && !searchTitle) {
       searchTitle = arg;
     }
@@ -105,7 +108,8 @@ Opções:
     replace: replaceExisting,
     provider,
     threshold,
-    verbose: true
+    verbose: true,
+    full: fullEvaluation
   });
 
   const { movie, topSelections, allResults } = evalResult;

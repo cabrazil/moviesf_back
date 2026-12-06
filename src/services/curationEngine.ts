@@ -474,6 +474,88 @@ Responda APENAS com a frase reescrita, sem aspas.`;
 }
 
 /**
+ * Pré-seleciona as jornadas (JOFs) mais compatíveis usando o provider de IA (ex: DeepSeek)
+ * para reduzir drasticamente o volume de chamadas à Jev Engine sem perda de precisão.
+ */
+async function preSelectJofCandidates<
+  T extends {
+    jofId: number;
+    jofText: string;
+    mainSentimentName: string;
+    intentionType: string;
+  }
+>(
+  movie: {
+    title: string;
+    year: number | null;
+    genres: string[] | null;
+    keywords: string[] | null;
+    description: string | null;
+  },
+  candidates: T[],
+  provider: AIProvider,
+  verbose: boolean
+): Promise<T[]> {
+  try {
+    const config = getDefaultConfig(provider);
+    const ai = createAIProvider(config);
+
+    const catalogLines = candidates
+      .map(c => `${c.jofId}: [${c.mainSentimentName} | ${c.intentionType}] ${c.jofText}`)
+      .join('\n');
+
+    const systemPrompt = 'Você é um curador cinematográfico especialista em psicologia emocional e recomendação de filmes.';
+    const prompt = `Filme: "${movie.title}" (${movie.year || 'N/A'})
+Gêneros: ${(movie.genres || []).join(', ') || 'N/A'}
+Keywords: ${(movie.keywords || []).slice(0, 25).join(', ') || 'N/A'}
+Sinopse: ${movie.description || 'Não disponível.'}
+
+Abaixo estão ${candidates.length} jornadas emocionais disponíveis (ID: [Humor | Intenção] Descrição):
+${catalogLines}
+
+Selecione os 15 a 18 IDs mais compatíveis com o tom real, gênero e carga emocional deste filme (incluindo diferentes humores/intenções quando fizer sentido genuíno).
+- NUNCA escolha jornadas leves/alegres para filmes pesados/terror, nem jornadas de tristeza profunda para comédias leves/ação pura.
+- Retorne APENAS os números dos IDs selecionados separados por vírgula (ex: 12, 25, 43, 86). Sem texto adicional.`;
+
+    const response = await withTimeout(
+      ai.generateResponseWithFallback(systemPrompt, prompt, {
+        maxTokens: 120,
+        temperature: 0.2
+      }),
+      25000,
+      'pré-seleção de JOFs'
+    );
+
+    if (!response.success || !response.content) {
+      if (verbose) console.log(`   ⚠️ Pré-seleção falhou; avaliando todas as ${candidates.length} jornadas.`);
+      return candidates;
+    }
+
+    const validMap = new Map(candidates.map(c => [c.jofId, c]));
+    const parsedIds = Array.from(
+      new Set(
+        (response.content.match(/\d+/g) || [])
+          .map(n => parseInt(n, 10))
+          .filter(id => validMap.has(id))
+      )
+    ).slice(0, 20);
+
+    if (parsedIds.length < 5) {
+      if (verbose) console.log(`   ⚠️ Pré-seleção retornou poucos IDs (${parsedIds.length}); avaliando todas as ${candidates.length} jornadas.`);
+      return candidates;
+    }
+
+    if (verbose) {
+      console.log(`   ⚡ Pré-seleção (${provider.toUpperCase()}): ${candidates.length} ➔ ${parsedIds.length} jornadas selecionadas (${parsedIds.join(', ')})`);
+    }
+    return parsedIds.map(id => validMap.get(id)!);
+  } catch (err) {
+    if (verbose) console.log(`   ⚠️ Erro na pré-seleção; usando todas as ${candidates.length} jornadas.`);
+    return candidates;
+  }
+}
+
+/**
  * Executa a avaliação completa (Preview) de um filme contra as jornadas
  */
 export async function evaluateMovie(
@@ -488,6 +570,7 @@ export async function evaluateMovie(
     provider?: AIProvider;
     threshold?: number;
     verbose?: boolean;
+    full?: boolean;
   }
 ): Promise<CurationPreviewOutput> {
   const provider = options?.provider || 'deepseek';
@@ -675,7 +758,7 @@ export async function evaluateMovie(
 
   for (const jof of allJofs) {
     if (!jof.isEndState && !forcedJofId) continue;
-    if (!forcedJofId && isHorrorGenre && !HORROR_ELIGIBLE_JOFS.has(jof.id)) {
+    if (!forcedJofId && !options?.full && isHorrorGenre && !HORROR_ELIGIBLE_JOFS.has(jof.id)) {
       continue;
     }
     const rels = jofRelsMap.get(jof.id) || [];
@@ -732,8 +815,21 @@ export async function evaluateMovie(
     throw new Error(`Nenhuma jornada elegível encontrada para os filtros fornecidos.`);
   }
 
+  let finalCandidates = evaluationCandidates;
+  if (!forcedJofId && !options?.full && evaluationCandidates.length > 18) {
+    const preSelected = await preSelectJofCandidates(
+      movie!,
+      evaluationCandidates,
+      provider,
+      verbose
+    );
+    if (preSelected.length >= 5) {
+      finalCandidates = preSelected;
+    }
+  }
+
   if (verbose) {
-    console.log(`   🔍 Analisando ${evaluationCandidates.length} opções de jornada com Jev Engine...`);
+    console.log(`   🔍 Analisando ${finalCandidates.length} opções de jornada com Jev Engine...`);
   }
 
   // Avaliação Jev em lotes
@@ -742,12 +838,12 @@ export async function evaluateMovie(
   let lastJevError: string | undefined;
   let fatalApiError: string | undefined;
 
-  for (let i = 0; i < evaluationCandidates.length; i += BATCH_SIZE) {
+  for (let i = 0; i < finalCandidates.length; i += BATCH_SIZE) {
     if (fatalApiError) break;
 
-    const chunk = evaluationCandidates.slice(i, i + BATCH_SIZE);
+    const chunk = finalCandidates.slice(i, i + BATCH_SIZE);
     if (verbose) {
-      process.stdout.write(`   ⏳ Processando ${i + 1} a ${Math.min(i + BATCH_SIZE, evaluationCandidates.length)} de ${evaluationCandidates.length}...\r`);
+      process.stdout.write(`   ⏳ Processando ${i + 1} a ${Math.min(i + BATCH_SIZE, finalCandidates.length)} de ${finalCandidates.length}...\r`);
     }
     const chunkPromises = chunk.map(async item => {
       try {
