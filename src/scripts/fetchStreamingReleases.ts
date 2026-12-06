@@ -259,6 +259,17 @@ async function main() {
   const minVotes = parseNumberArg(args.min_votes, MIN_VOTES);
   const daysToSearch = parseNumberArg(args.days, DEFAULT_DAYS);
   const upcomingPages = parseNumberArg(args.pages, 3);
+  const maxStreamingPages = Math.max(1, parseNumberArg(args.pages, 5));
+  const sortArg = typeof args.sort === 'string' ? args.sort.trim().toLowerCase() : 'rating';
+  const sortMap: Record<string, string> = {
+    rating: 'vote_average.desc',
+    popularity: 'popularity.desc',
+    popular: 'popularity.desc',
+    recent: 'primary_release_date.desc',
+    date: 'primary_release_date.desc',
+    release: 'primary_release_date.desc'
+  };
+  const sortBy = sortMap[sortArg] || 'vote_average.desc';
 
   // Modo upcoming: busca pré-estreias no cinema
   if (mode === 'upcoming') {
@@ -328,7 +339,7 @@ async function main() {
 
   if (!jsonOutput) {
     console.log(`Buscando filmes em: ${selectedProviders.join(', ')}`);
-    console.log(`Rating minimo: ${minRating} | Votos minimos: ${minVotes}`);
+    console.log(`Rating minimo: ${minRating} | Votos minimos: ${minVotes} | Ordem: ${sortBy} | Max paginas: ${maxStreamingPages}`);
   }
 
   do {
@@ -336,7 +347,7 @@ async function main() {
       const params: Record<string, string | number | boolean> = {
         api_key: TMDB_API_KEY,
         language: 'pt-BR',
-        sort_by: 'vote_average.desc',
+        sort_by: sortBy,
         include_adult: false,
         include_video: false,
         page,
@@ -355,7 +366,7 @@ async function main() {
       const results = data.results || [];
       totalPages = data.total_pages || 1;
 
-      if (!jsonOutput) console.log(`Pagina ${page}/${Math.min(totalPages, 5)} - ${results.length} filmes`);
+      if (!jsonOutput) console.log(`Pagina ${page}/${Math.min(totalPages, maxStreamingPages)} - ${results.length} filmes`);
 
       for (const movie of results) {
         const processed = await processMovie(movie, selectedProviders, minRating);
@@ -367,7 +378,7 @@ async function main() {
       if (!jsonOutput) console.error(`Erro na pagina ${page}:`, e);
       break;
     }
-  } while (page <= totalPages && page <= 5);
+  } while (page <= totalPages && page <= maxStreamingPages);
 
   const uniqueTmdbIds = [...new Set(candidateMovies.map(movie => movie.tmdbId))];
   const existingRows = uniqueTmdbIds.length > 0
