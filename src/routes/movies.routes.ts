@@ -5,6 +5,38 @@ import { movieHeroRepository } from '../repositories/movieHero.repository';
 
 const router = Router();
 
+// Buscar últimos filmes publicados no Instagram (do mais novo para o mais antigo)
+router.get('/instagram-recent', async (req, res) => {
+  try {
+    const parsedLimit = parseInt(String(req.query.limit || '5'), 10);
+    const limit = Number.isNaN(parsedLimit) ? 5 : Math.min(Math.max(parsedLimit, 1), 20);
+
+    const movies = await prisma.movie.findMany({
+      where: {
+        instagramPublishedAt: { not: null },
+        slug: { not: null }
+      },
+      orderBy: {
+        instagramPublishedAt: 'desc'
+      },
+      take: limit,
+      select: {
+        id: true,
+        title: true,
+        year: true,
+        slug: true,
+        thumbnail: true,
+        instagramPublishedAt: true
+      }
+    });
+
+    res.json({ movies });
+  } catch (error) {
+    console.error('Erro ao buscar filmes recentes do Instagram:', error);
+    res.status(500).json({ error: 'Erro interno ao buscar filmes recentes do Instagram' });
+  }
+});
+
 // Buscar filme por ID
 router.get('/:id', async (req, res) => {
   try {

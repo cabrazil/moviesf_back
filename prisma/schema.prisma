@@ -39,6 +39,7 @@ model Movie {
   emotionalEntryType     EmotionalEntryType?
   hasAnalysisArticle     Boolean                  @default(false)
   analysisArticleSlug    String?                  @db.VarChar(255)
+  instagramPublishedAt   DateTime?
   movieSentiments        MovieSentiment[]
   movieSuggestionFlows   MovieSuggestionFlow[]
   platforms              MovieStreamingPlatform[]
@@ -56,6 +57,7 @@ model Movie {
   @@index([year])
   @@index([tmdbId])
   @@index([createdAt])
+  @@index([instagramPublishedAt])
 }
 
 model Genre {
