@@ -449,6 +449,7 @@ model MoviePillarArticle {
 
 model DailyCuration {
   id              Int      @id @default(autoincrement())
+  jofId           Int?
   buttonTitle     String   @db.VarChar(255)
   buttonMicrocopy String   @db.VarChar(255)
   headerPhrase    String   @db.VarChar(255)
@@ -460,6 +461,7 @@ model DailyCuration {
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
 
+  @@index([jofId])
   @@map("DailyCuration")
 }
 
