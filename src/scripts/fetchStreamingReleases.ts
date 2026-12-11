@@ -34,6 +34,10 @@ type ReleaseMovie = {
   voteCount: number;
   popularity: number;
   providers: string[];
+  isReadyForCuration: boolean;
+  readinessIssues: string[];
+  keywordsCount?: number;
+  hasTrailer?: boolean;
   existsInDb?: boolean;
   movieId?: string | null;
   movieSlug?: string | null;
@@ -369,7 +373,12 @@ async function main() {
       if (!jsonOutput) console.log(`Pagina ${page}/${Math.min(totalPages, maxStreamingPages)} - ${results.length} filmes`);
 
       for (const movie of results) {
-        const processed = await processMovie(movie, selectedProviders, minRating);
+        const processed = await processMovie(
+          movie,
+          selectedProviders,
+          minRating,
+          parseBooleanArg(args['check-ready'] ?? args.check_ready, false)
+        );
         if (processed) candidateMovies.push(processed);
       }
 
@@ -408,6 +417,7 @@ async function main() {
   });
 
   const compactOutput = parseBooleanArg(args.compact, false);
+  const onlyReady = parseBooleanArg(args['only-ready'] ?? args.only_ready, false);
   const pickMode = parseBooleanArg(args.pick ?? args.interactive, false);
   const curateProvider = typeof args.provider === 'string' ? args.provider.trim() : '';
   const excludeGenresRaw = typeof (args['exclude-genres'] ?? args.exclude_genres) === 'string'
@@ -422,11 +432,15 @@ async function main() {
     ? validatedMovies.filter(movie => !movie.existsInDb)
     : validatedMovies;
 
-  const finalMovies = excludedGenres.length > 0
+  const finalMoviesByGenre = excludedGenres.length > 0
     ? finalMoviesBase.filter(movie =>
         !movie.genres.some(g => excludedGenres.includes(normalize(g)))
       )
     : finalMoviesBase;
+
+  const finalMovies = onlyReady
+    ? finalMoviesByGenre.filter(movie => movie.isReadyForCuration)
+    : finalMoviesByGenre;
 
   if (jsonOutput) {
     console.log(JSON.stringify(finalMovies, null, 2));
@@ -435,20 +449,27 @@ async function main() {
 
   const existingCount = validatedMovies.filter(movie => movie.existsInDb).length;
   const newCount = validatedMovies.length - existingCount;
+  const readyCount = finalMovies.filter(movie => movie.isReadyForCuration).length;
 
-  console.log(`Validacao DB: ${validatedMovies.length} candidatos | ${newCount} novos | ${existingCount} existentes`);
+  console.log(`Validacao DB: ${validatedMovies.length} candidatos (com streaming BR) | ${newCount} novos | ${existingCount} existentes`);
   if (excludedGenres.length > 0) {
-    console.log(`Filtro gêneros excluídos (${excludeGenresRaw}): ${finalMovies.length} exibidos`);
+    console.log(`Filtro gêneros excluídos (${excludeGenresRaw}): ${finalMoviesByGenre.length} restantes`);
   }
-  console.log(`Resultado final: ${finalMovies.length} filmes (onlyNew=${onlyNew})`);
+  if (onlyReady) {
+    console.log(`Filtro prontidão (--only-ready): ${finalMovies.length} prontos para curadoria`);
+  }
+  console.log(`Resultado final: ${finalMovies.length} filmes (${readyCount} prontos | onlyNew=${onlyNew})`);
 
   if (compactOutput) {
     finalMovies.forEach((movie, idx) => {
       const status = movie.existsInDb
         ? `[EXISTE id=${movie.movieId ?? '-'} tmdb=${movie.tmdbId}]`
         : `[NOVO tmdb=${movie.tmdbId}]`;
+      const readyTag = movie.isReadyForCuration
+        ? '🟢 Pronto'
+        : `🟡 ${movie.readinessIssues.join(', ')}`;
 
-      console.log(`  ${idx + 1}. ${status} ${movie.title} (${movie.year}) rating=${movie.voteAverage} votos=${movie.voteCount} providers=${movie.providers.join(', ')}`);
+      console.log(`  ${idx + 1}. ${status} ${movie.title} (${movie.year}) rating=${movie.voteAverage} votos=${movie.voteCount} | ${readyTag} | providers=${movie.providers.join(', ')}`);
     });
     if (pickMode && finalMovies.length > 0) {
       await runInteractivePick(finalMovies, curateProvider);
@@ -465,9 +486,17 @@ async function main() {
     const overviewStr = movie.overview
       ? (movie.overview.length > 200 ? movie.overview.substring(0, 197).trim() + '...' : movie.overview)
       : 'Sinopse indisponível em PT-BR no TMDB.';
+    const extraMeta =
+      movie.keywordsCount !== undefined
+        ? ` (${movie.keywordsCount} keywords, ${movie.hasTrailer ? 'com trailer' : 'sem trailer'})`
+        : '';
+    const readyStr = movie.isReadyForCuration
+      ? `🟢 Pronto para curar${extraMeta}`
+      : `🟡 Atenção: ${movie.readinessIssues.join(', ')}${extraMeta}`;
 
     console.log(`${idx + 1}. ${status} ${movie.title} (${movie.year})`);
     console.log(`   ⭐ ${movie.voteAverage.toFixed(2)} (${movie.voteCount} votos) | 🎭 ${genresStr} | 🌐 ${movie.originalLanguage} | 📺 ${movie.providers.join(', ')}`);
+    console.log(`   ${readyStr}`);
     console.log(`   📖 ${overviewStr}`);
     if (!movie.existsInDb) {
       console.log(`   👉 npx ts-node src/scripts/curateMovie.ts --tmdbId=${movie.tmdbId}`);
@@ -603,36 +632,83 @@ async function runInteractivePick(movies: ReleaseMovie[], curateProvider: string
   }
 }
 
-async function processMovie(tmdbMovie: any, targetProviders: string[], minRating: number): Promise<ReleaseMovie | null> {
+async function processMovie(
+  tmdbMovie: any,
+  targetProviders: string[],
+  minRating: number,
+  checkReady: boolean = false
+): Promise<ReleaseMovie | null> {
   if (!tmdbMovie.release_date) return null;
 
   // Filtro de rating antecipado (TMDB ja filtra, mas mantemos consistencia)
   if (tmdbMovie.vote_average < minRating) return null;
 
-  // Confirmar provedores via endpoint de watch providers
   let availableProviders: string[] = [];
+  let keywordsCount: number | undefined;
+  let hasTrailer: boolean | undefined;
+
   try {
-    const providerRes = await axios.get(
-      `${TMDB_API_URL}/movie/${tmdbMovie.id}/watch/providers`,
-      { params: { api_key: TMDB_API_KEY } }
-    );
-    const data = providerRes.data as any;
-    const brProviders = data.results?.BR;
-    if (brProviders) {
-      const flatrateIds = (brProviders.flatrate || []).map((p: any) => p.provider_id);
-      availableProviders = Object.keys(PROVIDER_IDS).filter(key =>
-        flatrateIds.includes(PROVIDER_IDS[key]) &&
-        (targetProviders.length === 0 || targetProviders.includes(key))
+    let brProviders: any = null;
+
+    if (checkReady) {
+      const detailRes = await axios.get(`${TMDB_API_URL}/movie/${tmdbMovie.id}`, {
+        params: {
+          api_key: TMDB_API_KEY,
+          language: 'pt-BR',
+          append_to_response: 'watch/providers,keywords,videos'
+        }
+      });
+      const detailData = detailRes.data as any;
+      brProviders = detailData['watch/providers']?.results?.BR;
+      const kwList = detailData.keywords?.keywords || [];
+      keywordsCount = Array.isArray(kwList) ? kwList.length : 0;
+      const vids = detailData.videos?.results || [];
+      hasTrailer = Array.isArray(vids) && vids.some((v: any) => v.site === 'YouTube');
+    } else {
+      const providerRes = await axios.get(
+        `${TMDB_API_URL}/movie/${tmdbMovie.id}/watch/providers`,
+        { params: { api_key: TMDB_API_KEY } }
       );
+      const data = providerRes.data as any;
+      brProviders = data.results?.BR;
     }
-  } catch (_e) {
-    // Fallback: assume provedores do filtro inicial
-    availableProviders = targetProviders;
+
+    if (brProviders && Array.isArray(brProviders.flatrate)) {
+      const flatrateIds = brProviders.flatrate.map((p: any) => p.provider_id);
+      const seenProviderIds = new Set<number>();
+      availableProviders = Object.keys(PROVIDER_IDS).filter(key => {
+        const pid = PROVIDER_IDS[key];
+        if (!flatrateIds.includes(pid)) return false;
+        if (targetProviders.length > 0 && !targetProviders.includes(key)) return false;
+        if (seenProviderIds.has(pid)) return false;
+        seenProviderIds.add(pid);
+        return true;
+      });
+    }
+  } catch {
+    return null;
+  }
+
+  // Exige pelo menos 1 streaming por assinatura ativo no Brasil (BR.flatrate)
+  if (availableProviders.length === 0) {
+    return null;
   }
 
   const genres = Array.isArray(tmdbMovie.genre_ids)
     ? tmdbMovie.genre_ids.map((id: number) => GENRE_MAP[id]).filter(Boolean)
     : [];
+
+  const readinessIssues: string[] = [];
+  const overviewLen = (tmdbMovie.overview || '').trim().length;
+  if (overviewLen < 60) {
+    readinessIssues.push(overviewLen === 0 ? 'sem sinopse PT-BR' : 'sinopse muito curta');
+  }
+  if (!tmdbMovie.poster_path) {
+    readinessIssues.push('sem pôster');
+  }
+  if (checkReady && keywordsCount !== undefined && keywordsCount < 3) {
+    readinessIssues.push(`poucas keywords (${keywordsCount})`);
+  }
 
   return {
     tmdbId: tmdbMovie.id,
@@ -649,7 +725,11 @@ async function processMovie(tmdbMovie: any, targetProviders: string[], minRating
     voteAverage: tmdbMovie.vote_average,
     voteCount: tmdbMovie.vote_count,
     popularity: tmdbMovie.popularity,
-    providers: availableProviders
+    providers: availableProviders,
+    isReadyForCuration: readinessIssues.length === 0,
+    readinessIssues,
+    keywordsCount,
+    hasTrailer
   };
 }
 
